@@ -3,10 +3,12 @@
 // Manages the awake/sleep state via SetThreadExecutionState.
 //
 // Design principles:
-//   • No timers used for the "keep-awake" mechanism — the OS call is sufficient.
-//   • A System.Threading.Timer is used ONLY for timed sessions (1h/2h/4h).
-//   • IDisposable releases all resources cleanly.
-//   • Thread-safe state transitions via lock.
+//   • No polling timers used for the keep-awake mechanism — ES_CONTINUOUS suffices.
+//   • System.Threading.Timer is used ONLY for timed sessions (1h / 2h / 4h).
+//   • Win32 SetThreadExecutionState is per-thread: timed deactivation is always
+//     marshaled back to the originating UI SynchronizationContext so the flag
+//     is released on the exact thread that acquired it.
+//   • Thread-safe transitions & crash-safe disposal.
 // =============================================================================
 
 using CoffeeAwake.Native;
@@ -23,42 +25,33 @@ public sealed class AwakeStateChangedEventArgs(bool isAwake) : EventArgs
 
 /// <summary>
 /// Encapsulates all logic for controlling the system's awake state.
-/// Exposes a simple Activate / Deactivate / ToggleAsync API.
 /// </summary>
 public sealed class AwakeService : IDisposable
 {
-    // -------------------------------------------------------------------------
-    // State
-    // -------------------------------------------------------------------------
     private readonly object _lock = new();
+    private readonly SynchronizationContext? _uiContext;
     private bool _isAwake;
     private System.Threading.Timer? _sessionTimer;
     private bool _disposed;
 
-    // -------------------------------------------------------------------------
-    // Events
-    // -------------------------------------------------------------------------
-    /// <summary>Raised on the calling thread when the awake state changes.</summary>
+    public AwakeService(SynchronizationContext? uiContext = null)
+    {
+        _uiContext = uiContext ?? SynchronizationContext.Current;
+    }
+
+    /// <summary>Raised when the awake state transitions.</summary>
     public event EventHandler<AwakeStateChangedEventArgs>? StateChanged;
 
-    // -------------------------------------------------------------------------
-    // Properties
-    // -------------------------------------------------------------------------
     /// <summary>Whether the system is currently being kept awake.</summary>
     public bool IsAwake
     {
         get { lock (_lock) return _isAwake; }
     }
 
-    // -------------------------------------------------------------------------
-    // Public API
-    // -------------------------------------------------------------------------
-
-    /// <summary>
-    /// Activates the keep-awake state indefinitely.
-    /// </summary>
+    /// <summary>Activates the keep-awake state indefinitely.</summary>
     public void Activate()
     {
+        bool changed = false;
         lock (_lock)
         {
             ThrowIfDisposed();
@@ -66,17 +59,23 @@ public sealed class AwakeService : IDisposable
 
             if (NativeMethods.KeepAwake())
             {
-                SetState(true);
+                changed = SetStateLocked(true);
             }
         }
+
+        if (changed) RaiseStateChanged(true);
     }
 
     /// <summary>
-    /// Activates the keep-awake state for a fixed duration, then auto-deactivates.
+    /// Activates the keep-awake state for a fixed duration, then auto-deactivates
+    /// cleanly on the originating thread.
     /// </summary>
-    /// <param name="duration">How long to stay awake.</param>
     public void ActivateFor(TimeSpan duration)
     {
+        if (duration <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(duration), "Duration must be positive.");
+
+        bool changed = false;
         lock (_lock)
         {
             ThrowIfDisposed();
@@ -84,53 +83,85 @@ public sealed class AwakeService : IDisposable
 
             if (NativeMethods.KeepAwake())
             {
-                SetState(true);
-
-                // Timer fires once after the duration elapses.
+                changed = SetStateLocked(true);
                 _sessionTimer = new System.Threading.Timer(
-                    callback: _ => Deactivate(),
+                    callback: _ => OnSessionTimerExpired(),
                     state: null,
                     dueTime: duration,
                     period: Timeout.InfiniteTimeSpan);
             }
         }
+
+        if (changed) RaiseStateChanged(true);
     }
 
-    /// <summary>
-    /// Deactivates the keep-awake state and lets the OS manage power normally.
-    /// </summary>
+    /// <summary>Deactivates the keep-awake state and restores normal OS power management.</summary>
     public void Deactivate()
     {
+        bool changed;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            CancelSessionTimer();
+            NativeMethods.ReleaseAwake();
+            changed = SetStateLocked(false);
+        }
+
+        if (changed) RaiseStateChanged(false);
+    }
+
+    /// <summary>Atomically toggles between active and inactive states.</summary>
+    public void Toggle()
+    {
+        bool targetState;
+        bool changed = false;
         lock (_lock)
         {
             ThrowIfDisposed();
             CancelSessionTimer();
-            NativeMethods.ReleaseAwake();
-            SetState(false);
+
+            if (_isAwake)
+            {
+                NativeMethods.ReleaseAwake();
+                targetState = false;
+                changed = SetStateLocked(false);
+            }
+            else
+            {
+                targetState = true;
+                if (NativeMethods.KeepAwake())
+                {
+                    changed = SetStateLocked(true);
+                }
+            }
+        }
+
+        if (changed) RaiseStateChanged(targetState);
+    }
+
+    private void OnSessionTimerExpired()
+    {
+        // SetThreadExecutionState is per-thread: marshal deactivation back to the UI thread
+        // that originally called KeepAwake().
+        if (_uiContext is not null)
+        {
+            _uiContext.Post(_ => Deactivate(), null);
+        }
+        else
+        {
+            Deactivate();
         }
     }
 
-    /// <summary>Toggles between active and inactive states.</summary>
-    public void Toggle()
+    private bool SetStateLocked(bool newState)
     {
-        if (IsAwake) Deactivate();
-        else Activate();
-    }
-
-    // -------------------------------------------------------------------------
-    // Internal helpers
-    // -------------------------------------------------------------------------
-
-    private void SetState(bool newState)
-    {
-        // Only raise the event when the state actually changes.
-        if (_isAwake == newState) return;
+        if (_isAwake == newState) return false;
         _isAwake = newState;
-
-        // Marshal event to UI thread if needed (caller is responsible, but we
-        // raise here so the service stays decoupled from WinForms internals).
-        StateChanged?.Invoke(this, new AwakeStateChangedEventArgs(newState));
+        return true;
     }
+
+    private void RaiseStateChanged(bool newState) =>
+        StateChanged?.Invoke(this, new AwakeStateChangedEventArgs(newState));
 
     private void CancelSessionTimer()
     {
@@ -138,14 +169,8 @@ public sealed class AwakeService : IDisposable
         _sessionTimer = null;
     }
 
-    private void ThrowIfDisposed()
-    {
+    private void ThrowIfDisposed() =>
         ObjectDisposedException.ThrowIf(_disposed, nameof(AwakeService));
-    }
-
-    // -------------------------------------------------------------------------
-    // IDisposable
-    // -------------------------------------------------------------------------
 
     public void Dispose()
     {
@@ -153,11 +178,6 @@ public sealed class AwakeService : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-
-            // Always release the awake state so Windows behaves normally
-            // even if the app crashes or is killed via Task Manager.
-            // (Windows also cleans this up when the process exits, but being
-            //  explicit is good practice and documents intent clearly.)
             CancelSessionTimer();
             NativeMethods.ReleaseAwake();
         }

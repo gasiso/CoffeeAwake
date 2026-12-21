@@ -1,115 +1,133 @@
 // =============================================================================
 // CoffeeAwake — TrayApplicationContext.cs
-// The heart of the application. Manages the system tray icon, context menu,
-// and wires everything together.
-//
-// Inherits from ApplicationContext so no main window is ever created.
-// WinForms message loop runs entirely through the tray notification icon.
+// Manages the system tray icon, dark-styled context menu, bilingual UI (EN/PT),
+// and wires AwakeService to WinForms on the UI thread.
 // =============================================================================
 
+using System.Globalization;
+using CoffeeAwake.Native;
 using CoffeeAwake.Services;
 using CoffeeAwake.UI;
 
 namespace CoffeeAwake;
 
-/// <summary>
-/// Provides the application lifetime context. No main window is shown.
-/// The tray icon IS the application's entire UI surface.
-/// </summary>
 internal sealed class TrayApplicationContext : ApplicationContext
 {
-    // -------------------------------------------------------------------------
-    // Fields
-    // -------------------------------------------------------------------------
-    private readonly AwakeService     _awakeService;
-    private readonly NotifyIcon       _trayIcon;
+    private readonly AwakeService _awakeService;
+    private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _contextMenu;
+    private readonly Font _menuFont;
+    private readonly Font _boldMenuFont;
 
-    // Used to marshal callbacks to the UI thread without needing a visible form.
     private readonly System.Windows.Forms.Timer _uiTimer;
     private volatile bool _pendingIsAwake;
     private volatile bool _hasPendingUpdate;
 
-    // Menu items we need to update dynamically
+    private bool _isPortuguese;
+
     private readonly ToolStripMenuItem _toggleItem;
+    private readonly ToolStripMenuItem _timedMenu;
+    private readonly ToolStripMenuItem _timed1h;
+    private readonly ToolStripMenuItem _timed2h;
+    private readonly ToolStripMenuItem _timed4h;
     private readonly ToolStripMenuItem _startupItem;
+    private readonly ToolStripMenuItem _langItem;
+    private readonly ToolStripMenuItem _exitItem;
 
-    // Owned icons — disposed with this context
-    private Icon _iconActive;
-    private Icon _iconInactive;
+    private readonly Icon _iconActive;
+    private readonly Icon _iconInactive;
 
-    // -------------------------------------------------------------------------
-    // Constructor
-    // -------------------------------------------------------------------------
     public TrayApplicationContext()
     {
-        _awakeService = new AwakeService();
+        // Default EN-US (with instant switch to PT-BR in the tray menu)
+        _isPortuguese = false;
 
-        // Pre-render both icons
-        _iconActive   = IconFactory.Create(isActive: true);
+        _awakeService = new AwakeService(SynchronizationContext.Current);
+
+        _iconActive = IconFactory.Create(isActive: true);
         _iconInactive = IconFactory.Create(isActive: false);
 
-        // Build context menu
-        _contextMenu = BuildContextMenu(out _toggleItem, out _startupItem);
+        _menuFont = new Font("Segoe UI", 9f);
+        _boldMenuFont = new Font("Segoe UI", 9f, FontStyle.Bold);
 
-        // Build tray icon
+        _contextMenu = BuildContextMenu(
+            out _toggleItem,
+            out _timedMenu,
+            out _timed1h,
+            out _timed2h,
+            out _timed4h,
+            out _startupItem,
+            out _langItem,
+            out _exitItem);
+
         _trayIcon = new NotifyIcon
         {
-            Icon             = _iconInactive,
-            Text             = TooltipText(false),
+            Icon = _iconInactive,
+            Text = TooltipText(false),
             ContextMenuStrip = _contextMenu,
-            Visible          = true,
+            Visible = true,
         };
 
-        // Double-click toggles state
         _trayIcon.DoubleClick += (_, _) => _awakeService.Toggle();
 
-        // Low-frequency timer used ONLY to marshal AwakeService state changes
-        // back to the UI thread (since System.Threading.Timer fires on ThreadPool).
-        // Interval is 200 ms — negligible CPU, instant enough to feel responsive.
         _uiTimer = new System.Windows.Forms.Timer { Interval = 200 };
         _uiTimer.Tick += OnUiTimerTick;
         _uiTimer.Start();
 
-        // Subscribe AFTER timer is ready
         _awakeService.StateChanged += OnAwakeStateChanged;
+        ApplyLocalization();
     }
-
-    // -------------------------------------------------------------------------
-    // Context menu builder
-    // -------------------------------------------------------------------------
 
     private ContextMenuStrip BuildContextMenu(
         out ToolStripMenuItem toggleItem,
-        out ToolStripMenuItem startupItem)
+        out ToolStripMenuItem timedMenu,
+        out ToolStripMenuItem timed1h,
+        out ToolStripMenuItem timed2h,
+        out ToolStripMenuItem timed4h,
+        out ToolStripMenuItem startupItem,
+        out ToolStripMenuItem langItem,
+        out ToolStripMenuItem exitItem)
     {
+        var fg = Color.FromArgb(240, 240, 240);
         var menu = new ContextMenuStrip
         {
             Renderer = new ToolStripProfessionalRenderer(new ModernColorTable()),
-            Font     = new Font("Segoe UI", 9f),
+            Font = _menuFont,
+            ForeColor = fg,
         };
 
-        // — Toggle (bold = primary action)
-        toggleItem = new ToolStripMenuItem("☕  Ativar")
-        {
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-        };
+        toggleItem = new ToolStripMenuItem { Font = _boldMenuFont, ForeColor = fg };
         toggleItem.Click += (_, _) => _awakeService.Toggle();
 
-        // — Timed sessions
-        var timedMenu = new ToolStripMenuItem("⏱  Manter acordado por...");
-        timedMenu.DropDownItems.AddRange(BuildTimedItems());
+        timed1h = new ToolStripMenuItem { ForeColor = fg };
+        timed1h.Click += (_, _) => _awakeService.ActivateFor(TimeSpan.FromHours(1));
 
-        // — Start with Windows
-        startupItem = new ToolStripMenuItem("🚀  Iniciar com o Windows")
+        timed2h = new ToolStripMenuItem { ForeColor = fg };
+        timed2h.Click += (_, _) => _awakeService.ActivateFor(TimeSpan.FromHours(2));
+
+        timed4h = new ToolStripMenuItem { ForeColor = fg };
+        timed4h.Click += (_, _) => _awakeService.ActivateFor(TimeSpan.FromHours(4));
+
+        timedMenu = new ToolStripMenuItem { ForeColor = fg };
+        timedMenu.DropDown.ForeColor = fg;
+        timedMenu.DropDownItems.AddRange([timed1h, timed2h, timed4h]);
+
+        startupItem = new ToolStripMenuItem
         {
             CheckOnClick = true,
-            Checked      = StartupService.IsEnabled,
+            Checked = StartupService.IsEnabled,
+            ForeColor = fg,
         };
         startupItem.CheckedChanged += OnStartupCheckedChanged;
 
-        // — Separator + Exit
-        var exitItem = new ToolStripMenuItem("✖  Sair");
+        langItem = new ToolStripMenuItem { ForeColor = fg };
+        langItem.Click += (_, _) =>
+        {
+            _isPortuguese = !_isPortuguese;
+            ApplyLocalization();
+        };
+
+        exitItem = new ToolStripMenuItem { ForeColor = fg };
         exitItem.Click += (_, _) => ExitApplication();
 
         menu.Items.AddRange([
@@ -118,6 +136,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             timedMenu,
             new ToolStripSeparator(),
             startupItem,
+            langItem,
             new ToolStripSeparator(),
             exitItem,
         ]);
@@ -125,44 +144,41 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return menu;
     }
 
-    private ToolStripItem[] BuildTimedItems()
+    private void ApplyLocalization()
     {
-        (string label, TimeSpan duration)[] options =
-        [
-            ("1 hora",  TimeSpan.FromHours(1)),
-            ("2 horas", TimeSpan.FromHours(2)),
-            ("4 horas", TimeSpan.FromHours(4)),
-        ];
+        bool awake = _awakeService.IsAwake;
+        _trayIcon.Text = TooltipText(awake);
 
-        return options
-            .Select(opt =>
-            {
-                var item = new ToolStripMenuItem(opt.label);
-                item.Click += (_, _) => _awakeService.ActivateFor(opt.duration);
-                return (ToolStripItem)item;
-            })
-            .ToArray();
+        if (_isPortuguese)
+        {
+            _toggleItem.Text = awake ? "☕  Desativar" : "☕  Ativar";
+            _timedMenu.Text = "⏱  Manter acordado por...";
+            _timed1h.Text = "1 hora";
+            _timed2h.Text = "2 horas";
+            _timed4h.Text = "4 horas";
+            _startupItem.Text = "🚀  Iniciar com o Windows";
+            _langItem.Text = "🌐  Idioma: Português (PT-BR)";
+            _exitItem.Text = "✖  Sair";
+        }
+        else
+        {
+            _toggleItem.Text = awake ? "☕  Deactivate" : "☕  Activate";
+            _timedMenu.Text = "⏱  Keep awake for...";
+            _timed1h.Text = "1 hour";
+            _timed2h.Text = "2 hours";
+            _timed4h.Text = "4 hours";
+            _startupItem.Text = "🚀  Start with Windows";
+            _langItem.Text = "🌐  Language: English (EN-US)";
+            _exitItem.Text = "✖  Exit";
+        }
     }
 
-    // -------------------------------------------------------------------------
-    // Event handlers
-    // -------------------------------------------------------------------------
-
-    /// <summary>
-    /// Called by <see cref="AwakeService"/> whenever the state changes.
-    /// May be called from a background thread (timer expiry), so we set a flag
-    /// and let the UI timer pick it up on the message-loop thread.
-    /// </summary>
     private void OnAwakeStateChanged(object? sender, AwakeStateChangedEventArgs e)
     {
-        // Volatile write — safe across threads
-        _pendingIsAwake   = e.IsAwake;
+        _pendingIsAwake = e.IsAwake;
         _hasPendingUpdate = true;
     }
 
-    /// <summary>
-    /// Runs on the WinForms message-loop thread. Applies any pending state updates.
-    /// </summary>
     private void OnUiTimerTick(object? sender, EventArgs e)
     {
         if (!_hasPendingUpdate) return;
@@ -172,18 +188,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ApplyState(bool isAwake)
     {
+        // Defense-in-depth: guarantee ReleaseAwake executes on the UI thread too.
+        if (!isAwake) NativeMethods.ReleaseAwake();
+
         _trayIcon.Icon = isAwake ? _iconActive : _iconInactive;
-        _trayIcon.Text = TooltipText(isAwake);
+        ApplyLocalization();
 
-        _toggleItem.Text = isAwake
-            ? "☕  Desativar"
-            : "☕  Ativar";
-
-        // Brief balloon notification for timed sessions
         _trayIcon.BalloonTipTitle = "CoffeeAwake";
-        _trayIcon.BalloonTipText  = isAwake
-            ? "Modo ativo — o PC não vai dormir."
-            : "Modo inativo — o PC pode dormir normalmente.";
+        _trayIcon.BalloonTipText = _isPortuguese
+            ? (isAwake ? "Modo ativo — o PC não vai dormir." : "Modo inativo — o PC pode dormir normalmente.")
+            : (isAwake ? "Awake mode active — sleep prevented." : "Inactive — normal power management restored.");
         _trayIcon.ShowBalloonTip(2000);
     }
 
@@ -192,44 +206,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var success = StartupService.SetEnabled(_startupItem.Checked);
         if (!success)
         {
-            // Revert the checkbox if the registry write failed
             _startupItem.CheckedChanged -= OnStartupCheckedChanged;
             _startupItem.Checked = !_startupItem.Checked;
             _startupItem.CheckedChanged += OnStartupCheckedChanged;
 
             MessageBox.Show(
-                "Não foi possível modificar as configurações de inicialização.",
+                _isPortuguese
+                    ? "Não foi possível modificar as configurações de inicialização."
+                    : "Unable to modify Windows startup settings.",
                 "CoffeeAwake",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Exit
-    // -------------------------------------------------------------------------
-
     private void ExitApplication()
     {
-        // Hide icon immediately so the user sees instant feedback
         _trayIcon.Visible = false;
-
-        // Deactivate awake state before quitting
         _awakeService.Deactivate();
-
         Application.Exit();
     }
 
-    // -------------------------------------------------------------------------
-    // Helpers
-    // -------------------------------------------------------------------------
-
-    private static string TooltipText(bool isAwake) =>
-        isAwake ? "CoffeeAwake: Ativo ☕" : "CoffeeAwake: Inativo";
-
-    // -------------------------------------------------------------------------
-    // Dispose
-    // -------------------------------------------------------------------------
+    private string TooltipText(bool isAwake) => _isPortuguese
+        ? (isAwake ? "CoffeeAwake: Ativo ☕" : "CoffeeAwake: Inativo")
+        : (isAwake ? "CoffeeAwake: Active ☕" : "CoffeeAwake: Inactive");
 
     protected override void Dispose(bool disposing)
     {
@@ -245,6 +245,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _trayIcon.Dispose();
             _contextMenu.Dispose();
 
+            _menuFont.Dispose();
+            _boldMenuFont.Dispose();
             _iconActive.Dispose();
             _iconInactive.Dispose();
         }
@@ -253,29 +255,24 @@ internal sealed class TrayApplicationContext : ApplicationContext
     }
 }
 
-// =============================================================================
-// ModernColorTable — subtle flat styling for the context menu
-// =============================================================================
 internal sealed class ModernColorTable : ProfessionalColorTable
 {
-    private static readonly Color Background  = Color.FromArgb(30,  30,  30);
-    private static readonly Color Highlight   = Color.FromArgb(60,  60,  60);
-    private static readonly Color Border      = Color.FromArgb(70,  70,  70);
-    private static readonly Color CheckBg     = Color.FromArgb(80,  80,  80);
+    private static readonly Color Background = Color.FromArgb(30, 30, 30);
+    private static readonly Color Highlight = Color.FromArgb(60, 60, 60);
+    private static readonly Color Border = Color.FromArgb(70, 70, 70);
+    private static readonly Color CheckBg = Color.FromArgb(80, 80, 80);
 
-    public override Color MenuItemSelected         => Highlight;
-    public override Color MenuItemBorder           => Color.Transparent;
+    public override Color MenuItemSelected => Highlight;
+    public override Color MenuItemBorder => Color.Transparent;
     public override Color MenuItemSelectedGradientBegin => Highlight;
-    public override Color MenuItemSelectedGradientEnd   => Highlight;
-    public override Color ToolStripDropDownBackground   => Background;
+    public override Color MenuItemSelectedGradientEnd => Highlight;
+    public override Color ToolStripDropDownBackground => Background;
     public override Color ImageMarginGradientBegin => Background;
     public override Color ImageMarginGradientMiddle => Background;
-    public override Color ImageMarginGradientEnd   => Background;
-    public override Color MenuBorder               => Border;
-    public override Color CheckBackground          => CheckBg;
-    public override Color CheckSelectedBackground  => Highlight;
-    public override Color SeparatorDark            => Border;
-    public override Color SeparatorLight           => Border;
+    public override Color ImageMarginGradientEnd => Background;
+    public override Color MenuBorder => Border;
+    public override Color CheckBackground => CheckBg;
+    public override Color CheckSelectedBackground => Highlight;
+    public override Color SeparatorDark => Border;
+    public override Color SeparatorLight => Border;
 }
-
-
