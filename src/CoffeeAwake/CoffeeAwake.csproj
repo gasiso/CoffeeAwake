@@ -12,12 +12,12 @@
     <!-- Assembly metadata -->
     <AssemblyName>CoffeeAwake</AssemblyName>
     <RootNamespace>CoffeeAwake</RootNamespace>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
     <Company>CoffeeAwake</Company>
     <Product>CoffeeAwake</Product>
     <Description>Keeps your Windows PC awake using SetThreadExecutionState</Description>
-    <Copyright>Copyright © 2024 CoffeeAwake — MIT License</Copyright>
+    <Copyright>Copyright © 2026 CoffeeAwake Contributors — MIT License</Copyright>
 
     <!-- No console window, no admin required -->
     <ApplicationManifest>app.manifest</ApplicationManifest>

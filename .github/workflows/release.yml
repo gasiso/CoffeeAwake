@@ -1,0 +1,71 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish self-contained win-x64 executable
+        shell: pwsh
+        run: |
+          dotnet publish src/CoffeeAwake/CoffeeAwake.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:PublishReadyToRun=true `
+            -o ./publish/win-x64
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $isccPath = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = $defaultPath
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath setup.iss
+          Copy-Item "publish\win-x64\CoffeeAwake.exe" "Output\CoffeeAwake-portable-win-x64.exe"
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ## CoffeeAwake $tag
+
+          ### Bug Fixes & Improvements
+          - **Critical Win32 per-thread fix:** Timed sessions (`1h / 2h / 4h`) now marshal `SetThreadExecutionState` release back to the originating UI thread via `SynchronizationContext`, ensuring sleep is properly restored on expiration.
+          - **Dark menu contrast fix:** Added legible light foreground colors matching the dark `ModernColorTable` tray menu.
+          - **Thread-safety:** Fixed TOCTOU race in `Toggle()` and disposal race in timed callbacks.
+          - **Bilingual UI (EN-US / PT-BR):** Defaults to English (EN-US) with an instant in-menu toggle to Portuguese (PT-BR).
+          "@
+          gh release create $tag Output\*.exe --title "CoffeeAwake $tag" --notes $notes --latest

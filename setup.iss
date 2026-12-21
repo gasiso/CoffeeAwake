@@ -3,7 +3,7 @@
 ; Do not use the same AppId value in installers for other applications.
 AppId={{CoffeeAwake-8473-A3B9-9023-FCA827D9A201}
 AppName=CoffeeAwake
-AppVersion=1.0
+AppVersion=1.1.0
 AppPublisher=Gabriel
 AppPublisherURL=https://github.com/gasiso/CoffeeAwake
 AppSupportURL=https://github.com/gasiso/CoffeeAwake
@@ -12,15 +12,15 @@ DefaultDirName={autopf}\CoffeeAwake
 DisableProgramGroupPage=yes
 ; Remove the following line to run in administrative install mode (install for all users.)
 PrivilegesRequired=lowest
-OutputBaseFilename=CoffeeAwake_Setup_v1.0
+OutputBaseFilename=CoffeeAwake_Setup_v1.1.0
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 OutputDir=Output
 
 [Languages]
-Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
