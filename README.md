@@ -17,15 +17,6 @@
 
 ---
 
-## 📸 Screenshots
-
-### Native Dark System Tray Menu & Awake State Preview
-<p align="center">
-  <img src="assets/tray-showcase.png" alt="CoffeeAwake — System Tray Menu and Architecture Preview" width="900"/>
-</p>
-
----
-
 ## ✨ Features
 
 | Feature | Details |
@@ -54,8 +45,6 @@ CoffeeAwake/
 ├── README.md
 ├── README.pt-BR.md
 ├── setup.iss
-├── assets/
-│   └── tray-showcase.png
 └── src/CoffeeAwake/
     ├── CoffeeAwake.csproj
     ├── app.manifest                    # No UAC, per-monitor DPI aware

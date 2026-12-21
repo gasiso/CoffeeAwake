@@ -17,15 +17,6 @@
 
 ---
 
-## 📸 Capturas de Tela
-
-### Menu Nativo na Bandeja & Prévia do Modo Ativo
-<p align="center">
-  <img src="assets/tray-showcase.png" alt="CoffeeAwake — Menu na Bandeja do Sistema" width="900"/>
-</p>
-
----
-
 ## ✨ Funcionalidades
 
 | Funcionalidade | Detalhes |
@@ -54,8 +45,6 @@ CoffeeAwake/
 ├── README.md
 ├── README.pt-BR.md
 ├── setup.iss
-├── assets/
-│   └── tray-showcase.png
 └── src/CoffeeAwake/
     ├── CoffeeAwake.csproj
     ├── app.manifest                    # Sem UAC, DPI-aware por monitor
